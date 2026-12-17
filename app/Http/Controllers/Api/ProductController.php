@@ -32,7 +32,7 @@ class ProductController extends Controller
 
     public function store(StoreProductRequest $request): JsonResponse
     {
-        $product = Product::create($request->validated());
+        $product = Product::create($request->validated())->refresh();
 
         return (new ProductResource($product->load('category')))
             ->response()->setStatusCode(201);

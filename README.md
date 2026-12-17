@@ -1,58 +1,164 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# API de Gestão de Estoque — Laravel + PHPUnit
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+API RESTful em PHP 8.3 com Laravel 13 e MySQL: cadastro de produtos e categorias, movimentações de entrada e saída e consultas de estoque com Eloquent. Testes de integração com PHPUnit validando as queries contra o banco, usando `RefreshDatabase` e factories para isolar cada teste. Ambiente com Docker Compose (app + MySQL 8).
 
-## About Laravel
+## Stack
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- PHP 8.3, Laravel 13, Eloquent ORM
+- MySQL 8 (Docker/produção); SQLite nos testes e na execução local sem Docker — migrations e queries são portáveis entre os dois
+- PHPUnit 12, factories e seeders
+- Docker + Docker Compose
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Como rodar
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+### Com Docker (MySQL)
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+docker compose up -d --build
+docker compose exec app php artisan migrate --seed
+# API em http://localhost:8000/api
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+> Nota honesta: o `docker-compose.yml` e o `Dockerfile` estão completos, mas não foram executados no ambiente onde este projeto foi montado (sem Docker disponível). A suíte de testes e o seed foram validados em SQLite; as queries usam SQL padrão compatível com MySQL.
 
-## Contributing
+### Local sem Docker (SQLite)
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+Linux/macOS:
 
-## Code of Conduct
+```bash
+composer install
+cp .env.example .env
+# no .env: DB_CONNECTION=sqlite (e apague/comente as linhas DB_HOST etc.)
+touch database/database.sqlite
+php artisan key:generate
+php artisan migrate --seed
+php artisan serve
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Windows (PowerShell):
 
-## Security Vulnerabilities
+```powershell
+composer install
+Copy-Item .env.example .env
+# no .env: DB_CONNECTION=sqlite
+New-Item database\database.sqlite -ItemType File
+php artisan key:generate
+php artisan migrate --seed
+php artisan serve
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Decisão de modelagem: o saldo
 
-## License
+O saldo fica numa coluna `current_stock` em `products`, atualizada **na mesma transação** que grava a movimentação, com `lockForUpdate` no produto para duas saídas simultâneas não furarem o saldo (`app/Services/StockService.php`).
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Alternativa considerada: calcular o saldo somando as movimentações a cada consulta. É sempre consistente, mas fica caro conforme o histórico cresce e complica o filtro "estoque baixo". Com a coluna, a leitura é O(1) — e para não confiar cegamente nela, existe o relatório `GET /api/reports/balance-check`, que recalcula o saldo por agregação e compara com a coluna. Divergência aparece como `difference != 0`.
+
+Regras que decorrem disso:
+
+- Saída maior que o saldo retorna **422** e não grava nada (rollback provado em teste).
+- `current_stock` não é editável pelo `PATCH /products/{id}`: saldo só muda via movimentação, para o histórico fechar.
+- Produto/categoria com histórico não pode ser excluído (422); desativa-se com `active=false`.
+
+## Endpoints
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET/POST | `/api/categories` | Lista (busca, paginação, `products_count`) e cria |
+| GET/PATCH/DELETE | `/api/categories/{id}` | Detalhe, edição, exclusão (bloqueada com produtos) |
+| GET/POST | `/api/products` | Lista com filtros `category_id`, `search`, `low_stock=1`, paginação |
+| GET/PATCH/DELETE | `/api/products/{id}` | Detalhe, edição (sem saldo), exclusão (bloqueada com movimentações) |
+| GET | `/api/products/{id}/stock` | Saldo, mínimo, `below_minimum` e últimas 10 movimentações |
+| GET/POST | `/api/stock-movements` | Lista com filtros `product_id`, `type`, `from`/`to`; registra entrada/saída transacional |
+| GET | `/api/reports/low-stock` | Produtos abaixo do mínimo, com categoria (JOIN) |
+| GET | `/api/reports/movements-summary?min_movements=2` | Entradas/saídas por produto e mês (SUM CASE + GROUP BY + HAVING) |
+| GET | `/api/reports/category-stock-value` | Valor em estoque por categoria (LEFT JOIN + SUM preço×estoque) |
+| GET | `/api/reports/balance-check` | Saldo da coluna vs saldo recalculado das movimentações |
+
+Exemplos:
+
+```bash
+curl -X POST localhost:8000/api/stock-movements -H 'Content-Type: application/json' \
+  -d '{"product_id":1,"type":"entrada","quantity":100,"reason":"Compra fornecedor"}'
+
+curl -X POST localhost:8000/api/stock-movements -H 'Content-Type: application/json' \
+  -d '{"product_id":1,"type":"saida","quantity":9999}'
+# 422: Estoque insuficiente: saldo atual ..., saída solicitada 9999.
+
+curl localhost:8000/api/reports/low-stock
+```
+
+Resposta real do relatório de estoque baixo após o seed:
+
+```json
+{"data":[{"id":7,"sku":"LIM-001","name":"Detergente neutro 500ml",
+"current_stock":35,"minimum_stock":50,"category_name":"Limpeza"}]}
+```
+
+## As queries dos relatórios
+
+Resumo de movimentações por produto/mês — `SUM(CASE WHEN ...)` separa entrada e saída numa passada só, e o `HAVING` filtra depois da agregação (o `WHERE` não enxerga o resultado do `SUM`):
+
+```sql
+SELECT p.id AS product_id, p.sku, substr(m.occurred_at, 1, 7) AS month,
+  SUM(CASE WHEN m.type = 'entrada' THEN m.quantity ELSE 0 END) AS total_in,
+  SUM(CASE WHEN m.type = 'saida'   THEN m.quantity ELSE 0 END) AS total_out,
+  COUNT(*) AS movements_count
+FROM stock_movements m
+JOIN products p ON p.id = m.product_id
+GROUP BY p.id, p.sku, month
+HAVING movements_count >= ?;
+```
+
+Valor por categoria — `LEFT JOIN` para categoria sem produto aparecer zerada, `COALESCE` para o `SUM` de conjunto vazio não virar `NULL`:
+
+```sql
+SELECT c.name AS category_name, COUNT(p.id) AS products_count,
+  COALESCE(SUM(p.price * p.current_stock), 0) AS stock_value
+FROM categories c
+LEFT JOIN products p ON p.category_id = c.id
+GROUP BY c.id, c.name
+ORDER BY stock_value DESC;
+```
+
+Conferência de saldo — agregação com sinal sobre o histórico, comparada à coluna:
+
+```sql
+SELECT p.sku, p.current_stock,
+  COALESCE(SUM(CASE WHEN m.type = 'entrada' THEN m.quantity
+                    WHEN m.type = 'saida'   THEN -m.quantity
+                    ELSE 0 END), 0) AS calculated_stock
+FROM products p
+LEFT JOIN stock_movements m ON m.product_id = p.id
+GROUP BY p.id, p.sku, p.current_stock;
+```
+
+Índices criados nas migrations: `products.sku` unique, `products.category_id`, `products(active, current_stock)`, `stock_movements(product_id, occurred_at)` e `stock_movements(type, occurred_at)` — os pares que os filtros e relatórios realmente usam.
+
+## Testes
+
+```bash
+php artisan test
+```
+
+**25 testes, 83 assertions, todos verdes.** Cobertura: CRUD e validações de categorias/produtos (SKU e slug únicos, exclusão bloqueada), entrada/saída atualizando saldo, saída sem saldo retornando 422 sem gravar nada, rollback no serviço, os quatro relatórios com dados controlados via factories (incluindo o filtro `HAVING` e a conferência de saldo) e isolamento com `RefreshDatabase` (SQLite em memória).
+
+## Estrutura
+
+```
+app/Enums/StockMovementType.php     entrada/saida tipado, com sinal do saldo
+app/Models/                         Category, Product, StockMovement (+ scopes)
+app/Services/StockService.php       regra de estoque: transação + lockForUpdate
+app/Services/ReportService.php      queries agregadas dos relatórios
+app/Http/Controllers/Api/           controllers finos, delegam ao serviço
+app/Http/Requests/                  validação de entrada (FormRequests)
+app/Http/Resources/                 formato das respostas JSON
+database/factories|seeders          dados fictícios realistas
+tests/Feature/                      suíte PHPUnit de integração
+```
+
+## Limitações honestas
+
+- Sem autenticação: é API de estudo local; em produção entraria Sanctum ou similar.
+- O compose não foi executado no ambiente de montagem (ver nota acima); validado em SQLite.
+- Relatórios sem paginação/cache: com volume real, o resumo mensal pediria índice composto ou tabela de fechamento.
+- Concorrência: o `lockForUpdate` protege a saída simultânea no MySQL; no SQLite o lock é do banco inteiro, suficiente para teste.
